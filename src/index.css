@@ -166,10 +166,11 @@ body {
   flex-direction: column;
   background: rgba(10, 10, 15, 0.4);
   border-right: 1px solid var(--border-subtle);
-  padding: 16px;
-  justify-content: center;
-  align-items: center;
+  padding: 0;
+  justify-content: stretch;
+  align-items: stretch;
   position: relative;
+  overflow: hidden;
 }
 
 /* Side Panel (Subtitles & Style) */

@@ -5,10 +5,16 @@ const { spawn } = require('child_process');
 // Disable hardware acceleration to resolve GPU crashes on some Windows systems
 app.disableHardwareAcceleration();
 
-// Register IPC handler to show native save file picker in Electron
+// Register IPC handlers to show native file pickers in Electron
 ipcMain.handle('show-save-dialog', async (event, options) => {
   if (!mainWindow) return { canceled: true };
   const result = await dialog.showSaveDialog(mainWindow, options);
+  return result;
+});
+
+ipcMain.handle('show-open-dialog', async (event, options) => {
+  if (!mainWindow) return { canceled: true };
+  const result = await dialog.showOpenDialog(mainWindow, options);
   return result;
 });
 

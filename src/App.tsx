@@ -16,6 +16,8 @@ interface VideoClip {
   timeline_end: number;
   rotation?: number; // 0, 90, 180, 270 degrees
   volume?: number;    // 0.0 to 2.0
+  width?: number;
+  height?: number;
 }
 
 interface AudioClip {
@@ -88,7 +90,7 @@ const App: React.FC = () => {
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(15); // Pixels per second
   const [isLinked, setIsLinked] = useState<boolean>(true);
-  const [projectPath, setProjectPath] = useState<string>('project.sve');
+  const [projectPath, setProjectPath] = useState<string>('');
 
   // Undo / Redo History States
   const [past, setPast] = useState<HistoryState[]>([]);
@@ -228,7 +230,9 @@ const App: React.FC = () => {
           timeline_start: currentEnd,
           timeline_end: currentEnd + data.duration,
           rotation: 0,
-          volume: 1.0
+          volume: 1.0,
+          width: data.width,
+          height: data.height
         };
         setVideoClips(prev => [...prev, newVideo]);
       }
@@ -506,7 +510,7 @@ const App: React.FC = () => {
     let outputPath = 'render_output.mp4';
     
     // Check if running in Electron and use native save file picker dialog
-    if (window.require) {
+    if (typeof window.require !== 'undefined') {
       try {
         const { ipcRenderer } = window.require('electron');
         const result = await ipcRenderer.invoke('show-save-dialog', {
@@ -574,12 +578,47 @@ const App: React.FC = () => {
 
   // Save Project state (Clips, edits, subtitles) to a local JSON file
   const handleSaveProject = async () => {
+    let chosenPath = projectPath;
+
+    // Check if running in Electron and use native save file picker dialog
+    if (typeof window.require !== 'undefined') {
+      try {
+        const { ipcRenderer } = window.require('electron');
+        const result = await ipcRenderer.invoke('show-save-dialog', {
+          title: 'Save Project File',
+          defaultPath: projectPath || 'project.sve',
+          filters: [
+            { name: 'Simple Video Editor Project (*.sve)', extensions: ['sve'] },
+            { name: 'All Files', extensions: ['*'] }
+          ]
+        });
+
+        if (result.canceled || !result.filePath) {
+          return; // User cancelled
+        }
+        chosenPath = result.filePath;
+      } catch (err) {
+        console.error('Failed to show native save dialog, falling back:', err);
+      }
+    }
+
+    if (!chosenPath) {
+      if (typeof window.require !== 'undefined') {
+        alert('Failed to show native save dialog. Please close and restart the desktop app to apply the new file pickers.');
+        return;
+      }
+      // Browser fallback (prompt is allowed in standard browsers)
+      const input = prompt('Enter project file path to save:', projectPath || 'project.sve');
+      if (!input) return;
+      chosenPath = input;
+    }
+
     const data = {
       videoClips,
       audioClips,
       subtitles,
       subStyle,
-      projectPath
+      projectPath: chosenPath
     };
 
     try {
@@ -587,12 +626,13 @@ const App: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          project_path: projectPath,
+          project_path: chosenPath,
           project_data: data
         })
       });
 
       if (!response.ok) throw new Error(await response.text());
+      setProjectPath(chosenPath);
       alert('Project saved successfully!');
     } catch (err: any) {
       alert(`Failed to save project: ${err.message}`);
@@ -601,8 +641,44 @@ const App: React.FC = () => {
 
   // Load Project state
   const handleLoadProject = async () => {
+    let chosenPath = '';
+
+    // Check if running in Electron and use native open file picker dialog
+    if (typeof window.require !== 'undefined') {
+      try {
+        const { ipcRenderer } = window.require('electron');
+        const result = await ipcRenderer.invoke('show-open-dialog', {
+          title: 'Load Project File',
+          defaultPath: projectPath || '',
+          filters: [
+            { name: 'Simple Video Editor Project (*.sve)', extensions: ['sve'] },
+            { name: 'All Files', extensions: ['*'] }
+          ],
+          properties: ['openFile']
+        });
+
+        if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+          return; // User cancelled
+        }
+        chosenPath = result.filePaths[0];
+      } catch (err) {
+        console.error('Failed to show native open dialog, falling back:', err);
+      }
+    }
+
+    if (!chosenPath) {
+      if (typeof window.require !== 'undefined') {
+        alert('Failed to show native open dialog. Please close and restart the desktop app to apply the new file pickers.');
+        return;
+      }
+      // Browser fallback (prompt is allowed in standard browsers)
+      const input = prompt('Enter project file path to load:', projectPath || 'project.sve');
+      if (!input) return;
+      chosenPath = input;
+    }
+
     try {
-      const response = await fetch(`${BACKEND_URL}/api/project/load?project_path=${encodeURIComponent(projectPath)}`);
+      const response = await fetch(`${BACKEND_URL}/api/project/load?project_path=${encodeURIComponent(chosenPath)}`);
       if (!response.ok) throw new Error(await response.text());
       
       const data = await response.json();
@@ -623,6 +699,7 @@ const App: React.FC = () => {
         captionPreset: 'karaoke',
         highlightColor: '#FFE600'
       });
+      setProjectPath(chosenPath);
       alert('Project loaded successfully!');
     } catch (err: any) {
       alert(`Failed to load project: ${err.message}`);
@@ -766,18 +843,42 @@ const App: React.FC = () => {
             />
           </div>
           
-          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-            <input 
-              type="text" 
-              value={projectPath} 
-              className="style-input"
-              style={{ width: '120px', padding: '6px', height: '34px', fontSize: '0.8rem' }}
-              onChange={(e) => setProjectPath(e.target.value)}
-            />
-            <button className="btn" style={{ padding: '8px' }} onClick={handleSaveProject} title="Save Project">
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            {projectPath ? (
+              <span 
+                style={{ 
+                  fontSize: '0.75rem', 
+                  color: 'var(--color-text-secondary)', 
+                  fontWeight: 500,
+                  maxWidth: '120px', 
+                  overflow: 'hidden', 
+                  textOverflow: 'ellipsis', 
+                  whiteSpace: 'nowrap',
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  padding: '4px 8px',
+                  borderRadius: '4px',
+                  border: '1px solid var(--border-subtle)'
+                }} 
+                title={projectPath}
+              >
+                {projectPath.split(/[\\/]/).pop()}
+              </span>
+            ) : (
+              <span 
+                style={{ 
+                  fontSize: '0.75rem', 
+                  color: 'var(--color-text-muted)', 
+                  fontStyle: 'italic',
+                  marginRight: '4px'
+                }}
+              >
+                Untitled Project
+              </span>
+            )}
+            <button className="btn" style={{ padding: '8px' }} onClick={handleSaveProject} title="Save Project As...">
               <Save size={16} />
             </button>
-            <button className="btn" style={{ padding: '8px' }} onClick={handleLoadProject} title="Load Project">
+            <button className="btn" style={{ padding: '8px' }} onClick={handleLoadProject} title="Load Project File...">
               <FolderOpen size={16} />
             </button>
           </div>

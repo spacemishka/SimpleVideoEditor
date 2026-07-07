@@ -12,6 +12,8 @@ interface VideoClip {
   timeline_end: number;
   rotation?: number;
   volume?: number;
+  width?: number;
+  height?: number;
 }
 
 interface WordTimestamp {
@@ -52,6 +54,20 @@ interface VideoPlayerProps {
 
 const BACKEND_URL = 'http://localhost:8000';
 
+const ZOOM_OPTIONS = ['25%', '50%', '75%', '100%', '150%', '200%'];
+
+const zoomToScale = (zoom: string): number => {
+  switch (zoom) {
+    case '25%':  return 0.25;
+    case '50%':  return 0.5;
+    case '75%':  return 0.75;
+    case '100%': return 1.0;
+    case '150%': return 1.5;
+    case '200%': return 2.0;
+    default:     return 1.0;
+  }
+};
+
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   videoClips,
   playhead,
@@ -63,80 +79,80 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   timelineDuration
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
+
   const [volume, setVolume] = useState<number>(1.0);
   const [isMuted, setIsMuted] = useState<boolean>(false);
-  // Track whether a user gesture has occurred so we can unblock audio
   const hasInteractedRef = useRef<boolean>(false);
+
+  // Default initial zoom level set to 100%
+  const [zoomLevel, setZoomLevel] = useState<string>('100%');
 
   // Find current active video clip at playhead position
   const activeClip = videoClips.find(
     clip => playhead >= clip.timeline_start && playhead <= clip.timeline_end
   );
 
-  // Map timeline time to clip's local source time
-  const getSourceTime = (timelineTime: number, clip: VideoClip) => {
-    const relativeTime = timelineTime - clip.timeline_start;
-    return clip.start_time + relativeTime;
-  };
+  // Center scroll area when zoom or active clip changes
+  useEffect(() => {
+    const area = scrollAreaRef.current;
+    if (!area) return;
+    setTimeout(() => {
+      area.scrollLeft = (area.scrollWidth - area.clientWidth) / 2;
+      area.scrollTop  = (area.scrollHeight - area.clientHeight) / 2;
+    }, 0);
+  }, [zoomLevel, activeClip?.id]);
 
-  // Sync volume / mute state to the video element directly
+  // Map timeline time to clip's local source time
+  const getSourceTime = (timelineTime: number, clip: VideoClip) =>
+    clip.start_time + (timelineTime - clip.timeline_start);
+
+  // Sync volume / mute
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     const clipVol = activeClip?.volume !== undefined ? activeClip.volume : 1.0;
-    const computedVol = volume * clipVol;
-    // HTML5 volume property must be strictly in [0.0, 1.0] range
-    video.volume = isMuted ? 0 : Math.max(0, Math.min(1.0, computedVol));
+    video.volume = isMuted ? 0 : Math.max(0, Math.min(1.0, volume * clipVol));
   }, [volume, isMuted, activeClip?.volume, activeClip?.id]);
 
-  // Sync play/pause state
+  // Sync play/pause
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
-
+    if (!video || !activeClip) return;
     if (isPlaying) {
-      // Unmute on first user-triggered play to satisfy browser autoplay policy
+      if (!video.src || video.src === window.location.href) return;
       video.muted = false;
-      const playPromise = video.play();
-      if (playPromise !== undefined) {
-        playPromise.catch((err) => {
-          // Autoplay blocked — mute and retry once (browsers allow muted autoplay)
-          console.warn('Autoplay blocked, retrying muted:', err);
+      video.play().catch(err => {
+        if (err.name === 'NotAllowedError') {
           video.muted = true;
           video.play().catch(() => setIsPlaying(false));
-        });
-      }
+        } else {
+          console.log('Play interrupted:', err.message);
+        }
+      });
     } else {
       video.pause();
     }
-  }, [isPlaying, setIsPlaying]);
+  }, [isPlaying, setIsPlaying, activeClip?.id]);
 
-  // Sync playhead to video when it changes externally (e.g. timeline scrub)
+  // Sync playhead when scrubbing
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !activeClip || isPlaying) return; // Don't seek while playing — timeupdate drives it
-
+    if (!video || !activeClip || isPlaying) return;
     const sourceTime = getSourceTime(playhead, activeClip);
-    const diff = Math.abs(video.currentTime - sourceTime);
-    if (diff > 0.15) {
+    if (Math.abs(video.currentTime - sourceTime) > 0.15) {
       video.currentTime = sourceTime;
     }
   }, [playhead]);
 
-  // Handle HTML5 video element time updates during playback
+  // Time update during playback
   const handleTimeUpdate = useCallback(() => {
     const video = videoRef.current;
     if (!video || !activeClip || !isPlaying) return;
-
-    const currentSourceTime = video.currentTime;
-    const localClipElapsed = currentSourceTime - activeClip.start_time;
-    const newTimelineTime = activeClip.timeline_start + localClipElapsed;
-
-    if (currentSourceTime >= activeClip.end_time) {
-      const nextClip = videoClips.find(
-        c => c.timeline_start === activeClip.timeline_end
-      );
-
+    const localElapsed = video.currentTime - activeClip.start_time;
+    const newTimeline = activeClip.timeline_start + localElapsed;
+    if (video.currentTime >= activeClip.end_time) {
+      const nextClip = videoClips.find(c => c.timeline_start === activeClip.timeline_end);
       if (nextClip) {
         video.src = `${BACKEND_URL}${nextClip.video_proxy_url}`;
         video.volume = isMuted ? 0 : volume;
@@ -148,15 +164,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setPlayhead(timelineDuration);
       }
     } else {
-      setPlayhead(Math.min(newTimelineTime, timelineDuration));
+      setPlayhead(Math.min(newTimeline, timelineDuration));
     }
   }, [activeClip, isPlaying, volume, isMuted, videoClips, setIsPlaying, setPlayhead, timelineDuration]);
 
-  // Switch video source when active clip changes
+  // Switch source when active clip changes
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-
     if (activeClip) {
       const srcUrl = `${BACKEND_URL}${activeClip.video_proxy_url}`;
       if (!video.src.endsWith(activeClip.video_proxy_url)) {
@@ -167,19 +182,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         video.muted = false;
         video.currentTime = getSourceTime(playhead, activeClip);
         if (wasPlaying) {
-          video.play().catch(() => setIsPlaying(false));
+          video.play().catch(err => {
+            if (err.name === 'NotAllowedError') {
+              video.muted = true;
+              video.play().catch(() => setIsPlaying(false));
+            } else {
+              console.log('Source switch interrupted:', err.message);
+            }
+          });
         }
       }
     } else {
       video.pause();
-      video.src = '';
+      video.removeAttribute('src');
+      try { video.load(); } catch (e) {}
     }
   }, [activeClip?.id]);
 
-  // Find active subtitle to display
-  const activeSub = subtitles.find(
-    sub => playhead >= sub.start && playhead <= sub.end
-  );
+  const activeSub = subtitles.find(sub => playhead >= sub.start && playhead <= sub.end);
 
   const togglePlay = () => {
     if (videoClips.length === 0) return;
@@ -209,90 +229,174 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (video) video.volume = next ? 0 : volume;
   };
 
+  const scale = zoomToScale(zoomLevel);
+  const isRotated = activeClip && (activeClip.rotation === 90 || activeClip.rotation === 270);
+
+  // Use the original source resolution stored on the clip (set by ffprobe during import).
+  // DO NOT use videoRef metadata — that reflects the proxy resolution, not the source.
+  const activeW = activeClip?.width  || 1920;
+  const activeH = activeClip?.height || 1080;
+
+  // Outer dimensions of wrapper (swapped if rotated 90°/270°)
+  const displayW = isRotated ? activeH : activeW;
+  const displayH = isRotated ? activeW : activeH;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', alignItems: 'center' }}>
-      <div className="player-wrapper">
-        {activeClip ? (
-          <video
-            ref={videoRef}
-            className="player-video"
-            onTimeUpdate={handleTimeUpdate}
-            onEnded={() => setIsPlaying(false)}
-            playsInline
-            preload="auto"
-            style={{
-              transform: `rotate(${activeClip?.rotation || 0}deg) ${activeClip && (activeClip.rotation === 90 || activeClip.rotation === 270) ? 'scale(0.5625)' : ''}`,
-              transformOrigin: 'center center',
-              objectFit: 'contain'
-            }}
-          />
-        ) : (
-          <div className="empty-state" style={{ height: '100%', width: '100%', background: '#0a0a0f' }}>
-            <span>No video clip in timeline</span>
-          </div>
-        )}
-
-        {/* Subtitle / Caption Overlay with word highlighting */}
-        <CaptionOverlay
-          activeSub={activeSub}
-          playhead={playhead}
-          subStyle={subStyle}
-        />
-      </div>
-
-      {/* Control Bar */}
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', overflow: 'hidden' }}>
+      
+      {/* Control Bar: Docked top, centered, sticky */}
       <div style={{
         display: 'flex',
         alignItems: 'center',
-        gap: '20px',
-        marginTop: '16px',
-        background: 'rgba(255, 255, 255, 0.03)',
-        padding: '10px 24px',
-        borderRadius: '30px',
-        border: '1px solid var(--border-subtle)'
+        justifyContent: 'center',
+        width: '100%',
+        padding: '12px 16px',
+        borderBottom: '1px solid var(--border-subtle)',
+        background: 'var(--bg-panel)',
+        zIndex: 10,
+        flexShrink: 0
       }}>
-        {/* Reset to start */}
-        <button className="btn" style={{ padding: '8px', borderRadius: '50%' }} onClick={handleReset}>
-          <SkipBack size={18} />
-        </button>
-
-        {/* Play / Pause */}
-        <button
-          className="btn btn-primary"
-          style={{ padding: '12px', borderRadius: '50%', boxShadow: '0 0 15px rgba(139, 92, 246, 0.4)' }}
-          onClick={togglePlay}
-        >
-          {isPlaying ? <Pause size={20} fill="#fff" /> : <Play size={20} fill="#fff" />}
-        </button>
-
-        {/* Volume control — functional */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-text-muted)' }}>
-          <button
-            className="btn"
-            style={{ padding: '4px', background: 'none', border: 'none' }}
-            onClick={toggleMute}
-            title={isMuted ? 'Unmute' : 'Mute'}
-          >
-            {isMuted || volume === 0
-              ? <VolumeX size={16} style={{ color: 'var(--color-accent)' }} />
-              : <Volume2 size={16} />
-            }
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '20px',
+          background: 'rgba(255, 255, 255, 0.03)',
+          padding: '8px 24px',
+          borderRadius: '30px',
+          border: '1px solid var(--border-subtle)'
+        }}>
+          {/* Reset to start */}
+          <button className="btn" style={{ padding: '8px', borderRadius: '50%' }} onClick={handleReset}>
+            <SkipBack size={18} />
           </button>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={isMuted ? 0 : volume}
-            onChange={handleVolumeChange}
+
+          {/* Play / Pause */}
+          <button
+            className="btn btn-primary"
+            style={{ padding: '12px', borderRadius: '50%', boxShadow: '0 0 15px rgba(139, 92, 246, 0.4)' }}
+            onClick={togglePlay}
+          >
+            {isPlaying ? <Pause size={20} fill="#fff" /> : <Play size={20} fill="#fff" />}
+          </button>
+
+          {/* Volume */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-text-muted)' }}>
+            <button
+              className="btn"
+              style={{ padding: '4px', background: 'none', border: 'none' }}
+              onClick={toggleMute}
+              title={isMuted ? 'Unmute' : 'Mute'}
+            >
+              {isMuted || volume === 0
+                ? <VolumeX size={16} style={{ color: 'var(--color-accent)' }} />
+                : <Volume2 size={16} />
+              }
+            </button>
+            <input
+              type="range" min="0" max="1" step="0.01"
+              value={isMuted ? 0 : volume}
+              onChange={handleVolumeChange}
+              style={{ width: '70px', accentColor: 'var(--color-secondary)', cursor: 'pointer', verticalAlign: 'middle' }}
+              title={`Volume: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
+            />
+          </div>
+
+          {/* Zoom */}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: '8px',
+            paddingLeft: '16px', borderLeft: '1px solid rgba(255,255,255,0.1)',
+            color: 'var(--color-text-muted)'
+          }}>
+            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>Zoom:</span>
+            <select
+              value={zoomLevel}
+              onChange={(e) => setZoomLevel(e.target.value)}
+              style={{
+                background: 'rgba(255,255,255,0.05)',
+                color: 'var(--color-text)',
+                border: '1px solid var(--border-subtle)',
+                borderRadius: '6px',
+                padding: '4px 8px',
+                fontSize: '0.8rem',
+                outline: 'none',
+                cursor: 'pointer',
+                fontWeight: 500
+              }}
+            >
+              {ZOOM_OPTIONS.map(z => <option key={z} value={z}>{z}</option>)}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Internal Scrollable Viewport Stage */}
+      <div 
+        ref={scrollAreaRef}
+        style={{
+          flex: 1,
+          width: '100%',
+          overflow: 'auto',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          padding: '24px',
+          background: 'rgba(10, 10, 15, 0.4)'
+        }}
+      >
+        {/* Player window: size matches selected resolution zoom level directly */}
+        <div
+          className="player-wrapper"
+          style={{
+            width: `${displayW * scale}px`,
+            height: `${displayH * scale}px`,
+            maxWidth: 'none',
+            aspectRatio: 'auto',
+            background: '#000',
+            borderRadius: 'var(--radius-lg)',
+            overflow: 'hidden',
+            boxShadow: '0 10px 30px rgba(0, 0, 0, 0.5)',
+            border: '1px solid var(--border-subtle)',
+            position: 'relative',
+            flexShrink: 0
+          }}
+        >
+          <div
             style={{
-              width: '70px',
-              accentColor: 'var(--color-secondary)',
-              cursor: 'pointer',
-              verticalAlign: 'middle'
+              width: '100%',
+              height: '100%',
+              position: 'relative',
+              overflow: 'hidden'
             }}
-            title={`Volume: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
-          />
+          >
+            {activeClip ? (
+              <video
+                ref={videoRef}
+                className="player-video"
+                onTimeUpdate={handleTimeUpdate}
+                onEnded={() => setIsPlaying(false)}
+                playsInline
+                preload="auto"
+                style={{
+                  position: 'absolute',
+                  left: '50%',
+                  top: '50%',
+                  width: `${activeW}px`,
+                  height: `${activeH}px`,
+                  transform: `translate(-50%, -50%) scale(${scale}) rotate(${activeClip?.rotation || 0}deg)`,
+                  transformOrigin: 'center center',
+                  objectFit: 'fill',
+                  display: 'block'
+                }}
+              />
+            ) : (
+              <div className="empty-state" style={{ height: '100%', width: '100%', background: '#0a0a0f' }}>
+                <span>No video clip in timeline</span>
+              </div>
+            )}
+
+            {/* Subtitle / Caption Overlay */}
+            <CaptionOverlay activeSub={activeSub} playhead={playhead} subStyle={subStyle} />
+          </div>
         </div>
       </div>
     </div>
